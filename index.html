@@ -1,0 +1,158 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8">
+<title>Voronoi & Delaunay Visualizer</title>
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<style>
+:root{--bg:#fff;--ink:#222;--mut:#666;--bd:#ccc;--acc:#d85a30}
+@media (prefers-color-scheme:dark){:root{--bg:#1b1b1a;--ink:#eee;--mut:#aaa;--bd:#555;--acc:#f0997b}}
+*{box-sizing:border-box}
+html,body{margin:0;height:100%}
+body{background:var(--bg);color:var(--ink);font:14px system-ui,sans-serif;padding:10px;display:flex;flex-direction:column;gap:8px}
+h1{font-size:16px;margin:0;font-weight:600}
+.bar{display:flex;flex-wrap:wrap;gap:6px;align-items:center}
+button{background:none;color:var(--ink);border:1px solid var(--bd);border-radius:6px;padding:6px 10px;font:inherit;cursor:pointer}
+button.on{background:var(--ink);color:var(--bg)}
+label{display:flex;gap:4px;align-items:center;color:var(--mut)}
+.sep{width:1px;height:22px;background:var(--bd)}
+#wrap{flex:1;min-height:320px;position:relative}
+canvas{position:absolute;inset:0;width:100%;height:100%;border:1px solid var(--bd);border-radius:8px;touch-action:none;cursor:crosshair}
+#hint{color:var(--mut);font-size:12px}
+</style></head><body>
+<h1>Voronoi &amp; Delaunay Visualizer</h1>
+
+<!-- Tools -->
+<div class="bar" id="tools">
+  <button data-t="point" class="on">Point</button><button data-t="seg">Segment</button>
+  <button data-t="poly">Polygon</button><button data-t="move">Move</button>
+  <button id="fin">Finish</button><button id="undo">Undo</button><button id="clr">Clear</button>
+  <span class="sep"></span>
+  <button id="rnd">Random</button>
+  <label><input type="range" id="n" min="3" max="100" value="20"><span id="nv">20</span></label>
+  <button id="png">Export PNG</button>
+</div>
+
+<!-- Display toggles -->
+<div class="bar">
+  <label><input type="checkbox" id="tV" checked> Voronoi</label>
+  <label><input type="checkbox" id="tD" checked> Delaunay</label>
+  <label><input type="checkbox" id="tC"> Circumcircles</label>
+  <label><input type="checkbox" id="tS" checked> Sites</label>
+</div>
+
+<div id="wrap"><canvas id="c"></canvas></div>
+<div id="hint">Point: click. Segment: two clicks. Polygon: click vertices, click the first one (or double-click) to close. Move: drag any vertex. Hover a triangle to see its circumcircle. Delaunay uses all points, segment endpoints and polygon vertices.</div>
+
+<script>
+const $=id=>document.getElementById(id), cv=$('c'), ctx=cv.getContext('2d');
+const R=3;                       // raster cell size (px) for the Voronoi map
+let W=0,H=0,tool='point',sites=[],draft=null,drag=null,mouse=null,dirty=true,vimg=null;
+const dark=()=>matchMedia('(prefers-color-scheme:dark)').matches;
+const hue=i=>(i*67+10)%360;
+
+/* ---------- setup ---------- */
+function resize(){const r=cv.getBoundingClientRect(),d=devicePixelRatio||1;W=r.width;H=r.height;
+  cv.width=W*d;cv.height=H*d;ctx.setTransform(d,0,0,d,0,0);dirty=true;draw()}
+addEventListener('resize',resize);
+matchMedia('(prefers-color-scheme:dark)').addEventListener('change',()=>{dirty=true;draw()});
+document.querySelectorAll('[data-t]').forEach(b=>b.onclick=()=>{tool=b.dataset.t;draft=null;
+  document.querySelectorAll('[data-t]').forEach(x=>x.classList.toggle('on',x===b));draw()});
+['tV','tD','tC','tS'].forEach(id=>$(id).onchange=draw);
+$('n').oninput=()=>$('nv').textContent=$('n').value;
+$('fin').onclick=finish;
+$('undo').onclick=()=>{if(draft){draft.pts.pop();if(!draft.pts.length)draft=null}else sites.pop();dirty=true;draw()};
+$('clr').onclick=()=>{sites=[];draft=null;dirty=true;draw()};
+$('rnd').onclick=()=>{const n=+$('n').value;draft=null;
+  sites=Array.from({length:n},()=>({type:'point',pts:[{x:20+Math.random()*(W-40),y:20+Math.random()*(H-40)}]}));dirty=true;draw()};
+$('png').onclick=()=>{const t=document.createElement('canvas');t.width=cv.width;t.height=cv.height;const c=t.getContext('2d');
+  c.fillStyle=getComputedStyle(document.body).backgroundColor;c.fillRect(0,0,t.width,t.height);c.drawImage(cv,0,0);
+  t.toBlob(b=>{const a=document.createElement('a');a.href=URL.createObjectURL(b);a.download='voronoi-delaunay.png';a.click()})};
+
+/* ---------- input (mouse + touch via pointer events) ---------- */
+function pos(e){const r=cv.getBoundingClientRect();return{x:e.clientX-r.left,y:e.clientY-r.top}}
+function finish(){if(draft&&draft.pts.length>=3){sites.push(draft);dirty=true}draft=null;draw()}
+cv.addEventListener('pointerdown',e=>{const p=pos(e);
+  if(tool==='move'){let b=22*22;drag=null;sites.forEach(s=>s.pts.forEach(v=>{const d=(v.x-p.x)**2+(v.y-p.y)**2;if(d<b){b=d;drag=v}}));
+    if(drag)cv.setPointerCapture(e.pointerId);return}
+  if(tool==='point'){sites.push({type:'point',pts:[p]});dirty=true}
+  else if(tool==='seg'){if(!draft)draft={type:'seg',pts:[p]};else{draft.pts.push(p);sites.push(draft);draft=null;dirty=true}}
+  else if(tool==='poly'){if(!draft)draft={type:'poly',pts:[p]};else{const f=draft.pts[0];
+    if(draft.pts.length>=3&&(f.x-p.x)**2+(f.y-p.y)**2<196)return finish();draft.pts.push(p)}}
+  draw()});
+cv.addEventListener('pointermove',e=>{mouse=pos(e);if(drag){drag.x=mouse.x;drag.y=mouse.y;dirty=true}draw()});
+cv.addEventListener('pointerup',()=>drag=null);
+cv.addEventListener('pointerleave',()=>{mouse=null;draw()});
+cv.addEventListener('dblclick',()=>{if(tool==='poly'&&draft){draft.pts.pop();finish()}});
+
+/* ---------- geometry helpers ---------- */
+// squared distance from (x,y) to segment a-b, plus whether the nearest point is interior
+function segD(x,y,a,b,open){const dx=b.x-a.x,dy=b.y-a.y;let t=((x-a.x)*dx+(y-a.y)*dy)/(dx*dx+dy*dy||1);
+  if(open&&(t<0||t>1))return 1e18;t=Math.max(0,Math.min(1,t));const ex=a.x+t*dx-x,ey=a.y+t*dy-y;return ex*ex+ey*ey}
+const ptD=(a,x,y)=>(a.x-x)**2+(a.y-y)**2;
+
+/* ---------- Voronoi: split every shape into parts (vertices + open edges) ---------- */
+// each part = one Voronoi site; f(x,y) = squared distance to it
+function parts(){const P=[];
+  sites.forEach((s,i)=>{const p=s.pts;
+    const pt=a=>P.push({o:i,l:.5,f:(x,y)=>ptD(a,x,y)});            // endpoint / vertex site
+    const ed=(a,b)=>P.push({o:i,l:.62,f:(x,y)=>segD(x,y,a,b,true)}); // open interior of an edge
+    p.forEach(pt);
+    if(s.type==='seg')ed(p[0],p[1]);
+    if(s.type==='poly')p.forEach((a,k)=>ed(a,p[(k+1)%p.length]));});
+  return P}
+function hsl(H,L){const s=.65,a=s*Math.min(L,1-L),f=n=>{const k=(n+H/30)%12;return Math.round(255*(L-a*Math.max(-1,Math.min(k-3,9-k,1))))};return[f(0),f(8),f(4)]}
+function computeVoronoi(){const P=parts(),n=P.length,w=Math.ceil(W/R),h=Math.ceil(H/R),lab=new Int16Array(w*h);
+  for(let y=0;y<h;y++)for(let x=0;x<w;x++){let b=1e19,k=-1;
+    for(let i=0;i<n;i++){const d=P[i].f(x*R+R/2,y*R+R/2);if(d<b){b=d;k=i}}lab[y*w+x]=k}
+  const oc=document.createElement('canvas');oc.width=w;oc.height=h;const o=oc.getContext('2d'),im=o.createImageData(w,h),ev=dark()?238:34;
+  for(let y=0;y<h;y++)for(let x=0;x<w;x++){const i=y*w+x,k=lab[i],j=i*4;
+    const edge=(x<w-1&&lab[i+1]!==k)||(y<h-1&&lab[i+w]!==k);
+    if(edge){im.data[j]=im.data[j+1]=im.data[j+2]=ev;im.data[j+3]=200}
+    else if(k>=0){const c=hsl(hue(P[k].o),P[k].l);im.data[j]=c[0];im.data[j+1]=c[1];im.data[j+2]=c[2];im.data[j+3]=75}}
+  o.putImageData(im,0,0);vimg=oc;dirty=false}
+
+/* ---------- Delaunay: Bowyer-Watson on all vertex points ---------- */
+function circum(a,b,c){const d=2*(a.x*(b.y-c.y)+b.x*(c.y-a.y)+c.x*(a.y-b.y));if(Math.abs(d)<1e-9)return null;
+  const a2=a.x*a.x+a.y*a.y,b2=b.x*b.x+b.y*b.y,c2=c.x*c.x+c.y*c.y,
+  x=(a2*(b.y-c.y)+b2*(c.y-a.y)+c2*(a.y-b.y))/d,y=(a2*(c.x-b.x)+b2*(a.x-c.x)+c2*(b.x-a.x))/d;
+  return{x,y,r2:(a.x-x)**2+(a.y-y)**2}}
+function delaunay(){const seen=new Set(),pts=[];
+  sites.forEach(s=>s.pts.forEach(p=>{const k=Math.round(p.x)+','+Math.round(p.y);if(!seen.has(k)){seen.add(k);pts.push(p)}}));
+  if(pts.length<3)return[];
+  const M=1e5,sv=[{x:-M,y:-M},{x:M,y:-M},{x:0,y:M}];           // super triangle
+  const mk=(a,b,c)=>{const cc=circum(a,b,c);return cc&&{a,b,c,cc}};
+  let tris=[mk(sv[0],sv[1],sv[2])];
+  for(const p of pts){const bad=[],keep=[];
+    for(const t of tris)((p.x-t.cc.x)**2+(p.y-t.cc.y)**2<t.cc.r2?bad:keep).push(t);
+    const cnt=new Map();                                         // boundary of the hole = edges used by exactly one bad triangle
+    const ek=(u,v)=>u.x<v.x||(u.x===v.x&&u.y<v.y)?[u.x,u.y,v.x,v.y].join():[v.x,v.y,u.x,u.y].join();
+    for(const t of bad)for(const [u,v] of [[t.a,t.b],[t.b,t.c],[t.c,t.a]]){const k=ek(u,v);const e=cnt.get(k);cnt.set(k,e?{u,v,n:e.n+1}:{u,v,n:1})}
+    tris=keep;
+    for(const e of cnt.values())if(e.n===1){const t=mk(e.u,e.v,p);if(t)tris.push(t)}}
+  return tris.filter(t=>![t.a,t.b,t.c].some(v=>sv.includes(v)))}
+function inTri(t,x,y){const s=(p,q)=>(x-q.x)*(p.y-q.y)-(p.x-q.x)*(y-q.y),d1=s(t.a,t.b),d2=s(t.b,t.c),d3=s(t.c,t.a);
+  return !((d1<0||d2<0||d3<0)&&(d1>0||d2>0||d3>0))}
+
+/* ---------- drawing ---------- */
+function shape(s,i,isDraft){const c='hsl('+hue(i)+',70%,'+(dark()?60:42)+'%)',p=s.pts;
+  ctx.strokeStyle=ctx.fillStyle=c;ctx.lineWidth=3;ctx.lineJoin='round';
+  if(s.type!=='point'){ctx.beginPath();p.forEach((v,k)=>k?ctx.lineTo(v.x,v.y):ctx.moveTo(v.x,v.y));
+    if(s.type==='poly'&&!isDraft)ctx.closePath();ctx.stroke()}
+  p.forEach(v=>{ctx.beginPath();ctx.arc(v.x,v.y,s.type==='point'?5:4,0,7);ctx.fillStyle=s.type==='point'?c:(dark()?'#222':'#fff');ctx.fill();ctx.stroke()})}
+function draw(){ctx.clearRect(0,0,W,H);
+  if($('tV').checked&&sites.length){if(dirty)computeVoronoi();ctx.imageSmoothingEnabled=false;ctx.drawImage(vimg,0,0,W,H)}
+  const tris=($('tD').checked||$('tC').checked||mouse)?delaunay():[];
+  const ink=dark()?'#eee':'#222';
+  if($('tD').checked){ctx.strokeStyle=ink;ctx.globalAlpha=.8;ctx.lineWidth=1;ctx.beginPath();
+    tris.forEach(t=>{ctx.moveTo(t.a.x,t.a.y);ctx.lineTo(t.b.x,t.b.y);ctx.lineTo(t.c.x,t.c.y);ctx.closePath()});ctx.stroke();ctx.globalAlpha=1}
+  if($('tC').checked){ctx.strokeStyle=ink;ctx.globalAlpha=.25;ctx.lineWidth=1;
+    tris.forEach(t=>{ctx.beginPath();ctx.arc(t.cc.x,t.cc.y,Math.sqrt(t.cc.r2),0,7);ctx.stroke()});ctx.globalAlpha=1}
+  if(mouse&&!drag){const t=tris.find(t=>inTri(t,mouse.x,mouse.y));      // hover: highlight triangle + circumcircle
+    if(t){const a=getComputedStyle(document.documentElement).getPropertyValue('--acc');ctx.strokeStyle=a;ctx.lineWidth=2;
+      ctx.beginPath();ctx.moveTo(t.a.x,t.a.y);ctx.lineTo(t.b.x,t.b.y);ctx.lineTo(t.c.x,t.c.y);ctx.closePath();ctx.stroke();
+      ctx.beginPath();ctx.arc(t.cc.x,t.cc.y,Math.sqrt(t.cc.r2),0,7);ctx.stroke();
+      ctx.fillStyle=a;ctx.beginPath();ctx.arc(t.cc.x,t.cc.y,3,0,7);ctx.fill()}}
+  if($('tS').checked)sites.forEach((s,i)=>shape(s,i,false));
+  if(draft){shape(draft,sites.length,true);if(mouse){const l=draft.pts[draft.pts.length-1];ctx.strokeStyle=ink;ctx.lineWidth=1;
+    ctx.setLineDash([5,5]);ctx.beginPath();ctx.moveTo(l.x,l.y);ctx.lineTo(mouse.x,mouse.y);ctx.stroke();ctx.setLineDash([])}}}
+resize();
+</script></body></html>
